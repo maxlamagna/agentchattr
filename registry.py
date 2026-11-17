@@ -64,7 +64,13 @@ class RuntimeRegistry:
         self._on_change_cbs: list = []
         self._data_dir = Path(data_dir)
         self._load_renames()
-        self._load_instances()
+        if self._load_instances():
+            # The file now says what this server believes from startup: nobody live, everyone
+            # reclaimable. Left as the previous server wrote it, its `instances` kept the dead
+            # pre-restart wrappers "live" until the first mutation, and a launcher reading the
+            # file waited for them (ad-ctso). Records move, none changes, so tokens and
+            # identities stay recoverable. An unreadable file is left as it is.
+            self._save_instances()
 
     # --- Setup ---
 
@@ -134,14 +140,15 @@ class RuntimeRegistry:
         except Exception:
             pass
 
-    def _load_instances(self):
+    def _load_instances(self) -> bool:
+        """Load the persisted registry; True only when a file was read and parsed."""
         p = self._instances_path()
         if not p.exists():
-            return
+            return False
         try:
             data = json.loads(p.read_text("utf-8"))
         except Exception:
-            return
+            return False
         # On startup nobody is proven alive: a persisted "active" instance may be a
         # dead pre-restart wrapper. Load everything as reclaimable — a wrapper that is
         # genuinely still alive reactivates its token on its next call (resolve_token),
@@ -154,6 +161,7 @@ class RuntimeRegistry:
                     self._reclaimable[n] = _inst_from_dict(d)
                 except Exception:
                     pass
+        return True
 
     def _restore_reclaimable_locked(self, sender: str, target_name: str | None):
         """Restore a reclaimable identity into the live set if its live copy is gone.
