@@ -4620,3 +4620,40 @@ button.reply-quote {
     display: block; width: 100%; text-align: left; font-family: inherit;
     background: transparent; border-top: 0; border-right: 0; border-bottom: 0;
 }
+
+.factory-actions {
+    flex: none; padding: 5px 10px; border: 1px solid var(--border); border-radius: var(--radius-sm);
+    color: var(--text); text-decoration: none; font-weight: 600;
+}
+.factory-actions:focus-visible { outline: 2px solid var(--accent); }
+
+/* Adapted from upstream #69 (bounded header and panel drawers) and #61 (composer). */
+@media (max-width: 768px) {
+    body, #app { height: 100dvh; }
+    header { padding: 6px 8px; gap: 8px; }
+    .header-left { min-width: 0; flex-shrink: 0; }
+    header h1 { font-size: 15px; }
+    .discord-pill, .subtitle, .sender-label, .input-hint { display: none; }
+    .header-right { flex: 1; min-width: 0; justify-content: flex-start; gap: 5px; overflow-x: auto; }
+    .header-right > * { flex-shrink: 0; }
+    #agent-status { max-width: 26vw; }
+    #channel-bar { padding: 0 8px; grid-template-columns: minmax(0,1fr); }
+    #channel-bar .channel-bar-right { display: none; }
+    #timeline { min-width: 0; padding-inline: 6px; }
+    .message { padding-inline: 4px; gap: 6px; }
+    .chat-bubble { min-width: 0; max-width: min(85%, calc(100vw - 65px)); padding: 8px 12px; }
+    .bubble-header { padding-right: 34px; }
+    footer { padding: 7px 8px max(8px,env(safe-area-inset-bottom)); }
+    #input-row { gap: 5px; }
+    #input { min-width: 0; padding-inline: 8px; }
+    #content-area #rules-panel, #content-area #jobs-panel {
+        position: absolute; right: 0; top: 0; bottom: 0; height: 100%; width: min(90vw, 26rem);
+        min-width: 0; max-width: 90vw; margin: 0; z-index: 30;
+    }
+    #content-area #rules-panel.hidden, #content-area #jobs-panel.hidden { display: none; }
+}
+@media (pointer: coarse), (max-width: 768px) {
+    .message .bubble-copy { opacity: 1; min-height: 40px; min-width: 40px; top: 0; right: 0; }
+    .message .bubble-header { padding-right: 34px; }
+    .factory-actions { min-height: 40px; display: inline-flex; align-items: center; }
+}

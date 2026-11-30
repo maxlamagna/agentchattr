@@ -2580,6 +2580,9 @@ function sendMessage() {
 
     if (ws && ws.readyState === WebSocket.OPEN) {
         ws.send(JSON.stringify(payload));
+    } else {
+        showToast('Chat is reconnecting. Your message is still in the composer.', 'error');
+        return;
     }
 
     input.value = '';
@@ -2738,7 +2741,7 @@ function setupScroll() {
 
 // --- Reply ---
 
-function copyMessage(msgId, event) {
+async function copyMessage(msgId, event) {
     if (event) event.stopPropagation();
     const el = document.querySelector(`.message[data-id="${msgId}"]`);
     if (!el) return;
@@ -2753,13 +2756,19 @@ function copyMessage(msgId, event) {
         }
     };
     // Rich HTML + raw markdown — rich editors get HTML, code/markdown editors get source
-    if (navigator.clipboard.write) {
-        navigator.clipboard.write([new ClipboardItem({
-            'text/html': new Blob([html], {type: 'text/html'}),
-            'text/plain': new Blob([markdown], {type: 'text/plain'}),
-        })]).then(done);
-    } else {
-        navigator.clipboard.writeText(markdown).then(done);
+    try {
+        if (matchMedia('(pointer: coarse)').matches || !navigator.clipboard?.write || !window.ClipboardItem) {
+            await navigator.clipboard.writeText(markdown);
+        } else {
+            await navigator.clipboard.write([new ClipboardItem({
+                'text/html': new Blob([html], {type: 'text/html'}),
+                'text/plain': new Blob([markdown], {type: 'text/plain'}),
+            })]);
+        }
+        done();
+        if (matchMedia('(pointer: coarse)').matches) showToast('Message copied', 'success');
+    } catch {
+        showToast('Copy failed. Check clipboard access for this site.', 'error');
     }
 }
 

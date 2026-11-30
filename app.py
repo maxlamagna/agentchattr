@@ -1,6 +1,7 @@
 """agentchattr — FastAPI web UI + agent auto-trigger."""
 
 import asyncio
+import os
 import json
 import re as _re
 import sys
@@ -215,6 +216,10 @@ def _install_security_middleware(token: str, cfg: dict):
         f"http://127.0.0.1:{port}",
         f"http://localhost:{port}",
     }
+    # One exact enrolled HTTPS origin per room (adapted from upstream PR 60).
+    phone_origin = os.environ.get("AGENTCHATTR_PHONE_ORIGIN", "")
+    if phone_origin.startswith("https://"):
+        allowed_origins.add(phone_origin)
 
     class SecurityMiddleware(BaseHTTPMiddleware):
         async def dispatch(self, request: Request, call_next):

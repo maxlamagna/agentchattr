@@ -550,7 +550,7 @@ function setChannelSidebarMode(mode, persist = true) {
     const updatePill = document.getElementById('update-pill');
     if (!sidebar) return;
 
-    const on = mode === 'sidebar';
+    const on = mode === 'sidebar' && !window.matchMedia('(max-width: 768px)').matches;
     document.body.classList.toggle('channels-in-sidebar', on);
     sidebar.classList.toggle('hidden', !on);
 
@@ -670,6 +670,9 @@ function _channelsInit() {
 
     requestAnimationFrame(_syncClearChatWidth);
     window.addEventListener('resize', _syncClearChatWidth);
+    window.matchMedia('(max-width: 768px)').addEventListener('change', () => {
+        setChannelSidebarMode(localStorage.getItem(SIDEBAR_MODE_KEY) || 'top', false);
+    });
 }
 
 // ---------------------------------------------------------------------------

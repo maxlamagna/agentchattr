@@ -1,6 +1,8 @@
 """Entry point — starts MCP server (port 8200) + web UI (port 8300)."""
 
 import argparse
+from html import escape
+import os
 import asyncio
 import secrets
 import sys
@@ -109,7 +111,11 @@ def main():
             "</head>",
             f'<script>window.__SESSION_TOKEN__="{session_token}";</script>\n</head>',
         )
-        return HTMLResponse(injected, headers={"Cache-Control": "no-store"})
+        actions = os.environ.get("AGENTCHATTR_ACTIONS_URL", "")
+        link = (f'<a class="factory-actions" href="{escape(actions, quote=True)}" '
+                'target="_blank" rel="noopener noreferrer">Actions</a>') if actions.startswith("https://") else ""
+        return HTMLResponse(injected.replace("<!-- factory actions -->", link),
+                            headers={"Cache-Control": "no-store"})
 
     app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
 
