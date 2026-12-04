@@ -31,8 +31,11 @@ PROFILES = {
                "lit_glyph": True},
     # status: the one row an unruled composer may have between it and its footer. Group 1 must be painted: Codex
     # colours that field and a composer does not colour what is typed, so words alone never qualify a row.
-    # A wrapped status row qualifies only as _status_rows() says.
+    # A wrapped status row qualifies only as _status_rows() says. status_wrap and status_cont: where Codex
+    # 0.172.0 breaks that row in a 66-column pane, measured (ad-8fle), between the painted percentage and the
+    # complete word left that closes the field; a continuation opening with a longer word is not that field.
     "codex": {"glyph": "›", "ruled": False, "footer": "? for shortcuts", "status": re.compile(r"·.*\b(Context \d+% left)"),
+              "status_wrap": re.compile(r"Context \d+%$"), "status_cont": re.compile(r"left\b"),
               "working": re.compile(r"\(.*esc to interrupt\)"), "working_above": 6, "lit_glyph": False},
     "agy": {"glyph": ">", "ruled": True, "footer": "? for shortcuts", "working": re.compile("esc to cancel"), "working_above": 0,
             "lit_glyph": False},
@@ -166,17 +169,56 @@ def _painted_throughout(line):
     return bool(cells) and all(cells)
 
 
+def _joined_rows(upper, lower):
+    """The single row the terminal wrapped `upper` and `lower` are made of, and the offset it was broken at.
+
+    tmux drops the space the wrap happened on and Codex re-indents the continuation, so the rows are rejoined with one
+    space at the break; that joined space carries colour, like the field it sits inside.
+    """
+    left, right = upper[0].rstrip(), lower[0].lstrip()
+    lead = len(lower[0]) - len(right)
+    row = (left + " " + right,
+           upper[1][:len(left)] + [""] + lower[1][lead:],
+           upper[2][:len(left)] + [True] + lower[2][lead:])
+    return row, len(left)
+
+
+def _status_wrap(profile, upper, lower):
+    """True when `lower` is the measured continuation of `upper`'s status row: Codex 0.172.0, 66 columns (ad-8fle).
+
+    Only that break qualifies: the upper row ends with the Context percentage, the row below opens with the complete
+    word that closes the field - a longer word that starts with those same letters is a word of its own, not the end
+    of the field - and the joined row's field, painted end to end as both rows are (a composer does not colour what
+    is typed), spans it. Any other break is a row between the composer and its footer, which holds.
+    """
+    if profile["status_wrap"].search(upper[0].rstrip()) is None:
+        return False
+    if profile["status_cont"].match(lower[0].lstrip()) is None:
+        return False
+    if not (_painted_throughout(upper) and _painted_throughout(lower)):
+        return False
+    joined, break_at = _joined_rows(upper, lower)
+    for match in profile["status"].finditer(joined[0]):
+        if match.start(1) < break_at < match.end(1):
+            return all(joined[2][match.start(1):match.end(1)])
+    return False
+
+
 def _status_rows(profile, rows):
     """How many rows at the end of `rows` are the provider's status row, 0 when none.
 
     One row qualifies as before. Codex 0.169.0 wraps the row onto a second row in an 87-column pane (ad-44nu), and only
     that measured shape qualifies as two: an upper row that qualifies on its own and is painted throughout, then a row
-    painted throughout (a composer does not colour what is typed). Any other shape holds.
+    painted throughout (a composer does not colour what is typed). Codex 0.172.0 breaks the same row inside its field
+    in a 66-column pane, and _status_wrap() says that shape; any other shape holds.
     """
     if rows and _status_row(profile, rows[-1]):
         return 1
-    if (len(rows) >= 2 and _status_row(profile, rows[-2]) and _painted_throughout(rows[-2])
-            and _painted_throughout(rows[-1])):
+    if len(rows) < 2:
+        return 0
+    if _status_row(profile, rows[-2]) and _painted_throughout(rows[-2]) and _painted_throughout(rows[-1]):
+        return 2
+    if _status_wrap(profile, rows[-2], rows[-1]):
         return 2
     return 0
 
