@@ -22,7 +22,7 @@ import sys
 import time
 import uuid
 
-from wake_gate import HELD, classify, enter_hold_reason, plain_text
+from wake_gate import HELD, classify, enter_hold_reason, plain_text, stranded_paste
 
 TMUX_COMMAND_TIMEOUT = 5.0
 IDLE_RECHECK_S = 0.15  # two captures this far apart must both read idle before any input
@@ -31,16 +31,31 @@ IDLE_RECHECK_S = 0.15  # two captures this far apart must both read idle before 
 # this often, until this long after the paste; then stop without Enter. An engineering bound, not a measured one.
 POST_PASTE_DEADLINE_S = 2.0
 POST_PASTE_RELOOK_S = 0.1
+# ad-ruq reopened (Max #11070): a paste left in the input box without its Enter is submitted by ONE Enter, only after
+# the screen has stood unchanged this long with the box showing exactly what it showed when the paste was left there,
+# so a person typing is never pre-empted. Engineering bounds, not measured ones.
+RECOVERY_QUIET_S = 10.0
+RECOVERY_SETTLE_S = 1.0    # the two captures just before the Enter, about this far apart, must be identical
+RECOVERY_CONFIRM_S = 1.0   # look again this long after the Enter
 
 
 class Uncertain(str):
     """inject() result after a paste that was not followed by a confirmed Enter: a paste may have arrived
     and the wake MUST NOT be retried (ad-519). The value is a fixed reason label for the delivery journal
-    (ad-ruq, Max #9848 criterion 3): never prompt text."""
+    (ad-ruq, Max #9848 criterion 3): never prompt text. `screen` is the last post-paste capture, or None; it
+    stays in memory for the stranded-paste recovery and is never written anywhere."""
+
+    screen = None
 
     @property
     def reason(self) -> str:
         return str(self)
+
+
+def _uncertain(reason: str, screen: str | None = None) -> Uncertain:
+    result = Uncertain(reason)
+    result.screen = screen
+    return result
 
 
 def _session_target(session_name: str) -> str:
@@ -297,7 +312,7 @@ def _deliver(text: str, tmux_session: str, buffer_name: str, delay: float,
         reason = "paste-not-in-prompt+" + classify(provider, screen)[1]  # the honest label: not an empty prompt
     if reason:
         print(f"  INJECT STOPPED ({reason}): pasted but the prompt does not show it; Enter not sent")
-        return Uncertain(reason)
+        return _uncertain(reason, screen)
     entered = subprocess.run(
         ["tmux", "send-keys", "-t", pane, "Enter"],
         capture_output=True, timeout=TMUX_COMMAND_TIMEOUT,
@@ -305,7 +320,7 @@ def _deliver(text: str, tmux_session: str, buffer_name: str, delay: float,
     if entered.returncode != 0:
         print(f"  INJECT FAILED: Enter exit {entered.returncode}: "
               f"{entered.stderr.decode(errors='replace').strip()}")
-        return Uncertain("enter-failed")
+        return _uncertain("enter-failed", screen)
     return True
 
 
@@ -319,6 +334,116 @@ def _post_paste_reason(pane: str, provider: str, text: str) -> tuple[str, str | 
 def _empty_idle(provider: str, screen: str | None) -> bool:
     """The screen positively shows the provider's EMPTY idle prompt: the one state in which a paste may still be drawn."""
     return screen is not None and classify(provider, screen) == ("idle", "")
+
+
+class StrandedRecovery:
+    """ad-ruq reopened (Max #11070): submit, with ONE Enter, a wake this injector pasted and left without its Enter.
+
+    inject() stops before Enter when the post-paste look does not show its text in an idle prompt (ad-519, ad-ruq
+    criterion 2); the batch is then consumed as `uncertain` and never pasted again. If the text did reach the input
+    box, it stays there, every later wake is held as `typed`, and nothing in the wrapper looks at it again (Urbly,
+    2026-12-07: 3 h 16 min). This keeps one in-memory record per stranded paste: the text and the composer's rows that
+    showed it. step(), called by the queue watcher once per poll, acts only when the box still shows exactly those rows,
+    the provider is idle, no dialog is on screen, the whole screen has stood unchanged for RECOVERY_QUIET_S, and two
+    captures RECOVERY_SETTLE_S apart agree. Then it sends one Enter and drops the record whatever follows: at most one
+    Enter per stranded paste, never a paste. A dialog, a box seen empty, or different rows drop the record without
+    acting. A restart forgets the record, which is today's behaviour. Nothing here is written to disk.
+    """
+
+    def __init__(self, tmux_session: str, provider: str):
+        self.tmux_session = tmux_session
+        self.provider = provider
+        self.record = None
+
+    def pending(self) -> bool:
+        return self.record is not None
+
+    def after_inject(self, text: str, result):
+        """The injector's result passes through; an Uncertain one leaves a record, a new delivery replaces any."""
+        if isinstance(result, Uncertain):
+            screen = result.screen
+            self.record = None
+            if screen is None:
+                return result  # no post-paste look to start from (paste failed, tmux mode, exception): today's behaviour
+            rows = stranded_paste(self.provider, screen, text)[2]
+            if rows is None:
+                # Only a paste the post-paste look positively showed in the box is ours. A box still empty (a late
+                # draw), unreadable or without a prompt cannot tell this paste from one a person makes in the next
+                # second, so it is left to a person, as today (Max #11086); so are a dialog and foreign text.
+                return result
+            self.record = {"text": text, "rows": rows, "view": None, "since": None}
+        elif result is not HELD:  # True or False: the box was empty and idle when this delivery began
+            self.record = None
+        return result
+
+    def _view(self, screen: str) -> bytes:
+        view = plain_text(screen).encode()
+        return _without_codex_input_animation(view) if self.provider == "codex" else view
+
+    def _drop(self, reason: str) -> str:
+        self.record = None
+        return f"recovery-dropped:{reason}"
+
+    def step(self) -> str | None:
+        """None while nothing is decided; else the journal label: recovered, recovery-unconfirmed, recovery-dropped:<why>.
+
+        A tmux command that fails or times out decides nothing before the Enter (the record stays, and is retried at the
+        next poll), and after the Enter is sent it is reported as recovery-unconfirmed: it never escapes to the watcher.
+        """
+        try:
+            return self._step()
+        except (OSError, subprocess.SubprocessError):
+            if self.record is None:  # the Enter was the command that failed or timed out
+                return "recovery-unconfirmed"
+            return None
+
+    def _step(self) -> str | None:
+        record = self.record
+        if record is None:
+            return None
+        pane = _pane_id(self.tmux_session)
+        screen = None if pane is None else _capture_styled(pane)
+        if screen is None:
+            return None
+        now = time.monotonic()
+        state, why, rows = stranded_paste(self.provider, screen, record["text"])
+        view = self._view(screen)
+        if view != record["view"]:
+            record["view"], record["since"] = view, now
+        if state == "drop":
+            return self._drop(why)
+        if rows is not None and rows != record["rows"]:
+            return self._drop("changed")
+        if state != "pending" or now - record["since"] < RECOVERY_QUIET_S:
+            return None
+        time.sleep(RECOVERY_SETTLE_S)
+        second = _capture_styled(pane)
+        if second is None:
+            return None
+        state2, why2, rows2 = stranded_paste(self.provider, second, record["text"])
+        if state2 == "drop":
+            return self._drop(why2)
+        if state2 != "pending" or rows2 != record["rows"] or self._view(second) != view:
+            record["view"] = None  # not settled: the quiet period starts again
+            return None
+        if _pane_mode_count(pane) != 0:
+            # A pane in copy mode (or one whose mode cannot be read) is a person scrolling it: never take it out of
+            # that mode to press Enter. Wait, and let the quiet period start again.
+            record["view"] = None
+            return None
+        self.record = None  # from here on, whatever happens, this paste gets no second Enter
+        entered = subprocess.run(["tmux", "send-keys", "-t", pane, "Enter"],
+                                 capture_output=True, timeout=TMUX_COMMAND_TIMEOUT)
+        if entered.returncode != 0:
+            print(f"  RECOVERY: Enter exit {entered.returncode}; the stranded paste is left to a person")
+            return "recovery-unconfirmed"
+        time.sleep(RECOVERY_CONFIRM_S)
+        after = _capture_styled(pane)
+        if after is not None and stranded_paste(self.provider, after, record["text"])[:2] == ("drop", "cleared"):
+            print(f"  RECOVERY: the stranded paste in pane {pane} was submitted with one Enter")
+            return "recovered"
+        print(f"  RECOVERY: one Enter sent to pane {pane}; the input box did not visibly clear")
+        return "recovery-unconfirmed"
 
 
 def _without_codex_input_animation(output: bytes) -> bytes:
@@ -425,9 +550,12 @@ def run_agent(
     abs_cwd = str(Path(cwd).resolve())
 
     # Wire up injection with the tmux session name
-    inject_fn = lambda text: inject(text, tmux_session=session_name, delay=inject_delay, provider=provider)
+    recovery = StrandedRecovery(session_name, provider)
+    inject_fn = lambda text: recovery.after_inject(
+        text, inject(text, tmux_session=session_name, delay=inject_delay, provider=provider))
     # Travels with the injector, so the watcher and its monitor's replacement both hold (ad-519).
     inject_fn.hold_check = settled_hold_check(_pane_target(session_name), provider)
+    inject_fn.recovery = recovery  # ad-ruq: the stranded-paste record and its one-Enter recovery
     if ready_gate_cfg is None:
         start_watcher(inject_fn)        # ungated: today's behavior, unchanged
     else:

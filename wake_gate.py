@@ -27,8 +27,10 @@ PROFILES = {
     # ("paste again to expand") replaces "esc to interrupt" mid-turn (real-claude-1, a-answered).
     # Measured on Claude Code 2.1.318, Codex 0.166.0 and Antigravity 1.4.12; also Codex 0.169.0's status row
     # wrapping onto a second row in an 87-column pane (ad-44nu).
+    # stranded: stranded_paste() is qualified for this provider's screens (ad-ruq M1: Claude Code 2.1.339, a paste left
+    # without Enter, during and after the turn). A provider without it never has a stranded paste recovered.
     "claude": {"glyph": "❯", "ruled": True, "footer": "", "working": re.compile("esc to interrupt"), "working_above": 0,
-               "lit_glyph": True},
+               "lit_glyph": True, "stranded": True},
     # status: the one row an unruled composer may have between it and its footer. Group 1 must be painted: Codex
     # colours that field and a composer does not colour what is typed, so words alone never qualify a row.
     # A wrapped status row qualifies only as _status_rows() says. status_wrap and status_cont: where Codex
@@ -272,6 +274,81 @@ def classify(provider, styled):
     if not profile["ruled"] and _draft_below(profile, below):
         return "hold", "typed"
     return "idle", ""
+
+
+def _composer_rows(profile, lines, index):
+    """The composer's plain rows: the glyph row and the draft rows under it, or None without a closing border.
+
+    A ruled composer ends at the rule under it; an unruled one at the first blank row or its footer. Codex's input
+    particles are blanked, as the settled check blanks them, so its animation is not a change of rows.
+    """
+    rows = [lines[index][0]]
+    closed = False
+    for line in lines[index + 1:]:
+        if profile["ruled"] and _is_rule(line):
+            closed = True
+            break
+        if not profile["ruled"] and (not line[0].strip(_CODEX_PARTICLES + " \t\xa0")
+                                     or (profile["footer"] and profile["footer"] in line[0])):
+            closed = True
+            break
+        rows.append(line[0])
+    if profile["ruled"] and not closed:
+        return None
+    blank = str.maketrans({dot: " " for dot in _CODEX_PARTICLES.strip()})
+    return tuple(row.translate(blank).rstrip() for row in rows)
+
+
+_PASTE_TOKEN = re.compile(r"\[Pasted[^\[\]]*\]", re.IGNORECASE)
+
+
+def _is_the_paste(profile, rows, text):
+    """The composer holds this paste and nothing else: exactly one paste placeholder, or exactly the text.
+
+    Stricter than enter_hold_reason's first-12-characters rule on purpose: that rule decides an Enter seconds after the
+    wrapper's own paste, while this one may decide it minutes later, after a person could have typed or pasted.
+    """
+    first = rows[0][_prompt_start(profile, (rows[0], [], [])) or 0:]
+    shown = " ".join(" ".join((first,) + rows[1:]).split())
+    if _PASTE_TOKEN.fullmatch(shown):
+        return True
+    wanted = "".join(text.split())
+    return bool(wanted) and "".join(shown.split()) == wanted
+
+
+def stranded_paste(provider, styled, text):
+    """What one screen says about a wake pasted without its Enter (ad-ruq, Max #11070): (state, reason, rows).
+
+    state 'pending': the composer shows that paste, the provider is not working and no dialog is on screen; rows
+    are the composer's plain rows, which the caller compares with those it recorded (nothing typed since).
+    state 'wait': nothing can be decided from this screen (unreadable, no prompt, working); rows as above when the
+    composer is found and shows the paste, else None.
+    state 'drop': this paste can no longer be recovered safely: a dialog, the composer empty (submitted or cleared),
+    or something in it that is not the paste. Pure, like classify(); built from the same parts, not a new detector.
+    """
+    profile = PROFILES.get(provider)
+    if profile is None:
+        return "drop", "unknown-provider", None
+    if not profile.get("stranded"):
+        return "drop", "unqualified-provider", None
+    if not isinstance(styled, str) or not styled.strip() or not isinstance(text, str):
+        return "wait", "unreadable", None
+    lines = _parse(styled)
+    index = _composer(profile, lines)
+    rows = None if index is None else _composer_rows(profile, lines, index)
+    if rows is None:
+        label = _no_prompt_label(lines)
+        return ("drop", label, None) if label == "dialog" else ("wait", label, None)
+    below = lines[index + 1:]
+    if _LOOKS_LIKE_DIALOG.search("\n".join(line[0] for line in below)):
+        return "drop", "dialog", None
+    if not _is_the_paste(profile, rows, text):
+        if len(rows) == 1 and not _typed(profile, lines[index]):
+            return "drop", "cleared", None
+        return "drop", "not-the-paste", None
+    if _working(profile, lines, index):
+        return "wait", "working", rows
+    return "pending", "", rows
 
 
 def enter_hold_reason(provider, styled, text):

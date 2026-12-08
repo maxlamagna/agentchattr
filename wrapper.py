@@ -25,7 +25,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from queue_io import read_batch, begin_batch, finish_batch, retain_stale, queue_lock
+from queue_io import read_batch, begin_batch, finish_batch, retain_stale, queue_lock, journal_recovery
 from wake_gate import HELD, gate_provider
 
 ROOT = Path(__file__).parent
@@ -795,6 +795,8 @@ def _queue_watcher(get_identity_fn, inject_fn, *, is_multi_instance: bool = Fals
     `startup_fn(path)` is the start-up disposition (_startup_disposer), run
     behind the same fence, before the first read (review F2)."""
     hold_check = getattr(inject_fn, 'hold_check', None)  # absent on Windows, whose flow is unchanged
+    recovery = getattr(inject_fn, 'recovery', None)      # ad-ruq: absent on Windows, whose flow is unchanged
+    stranded = None  # (queue file, lines, identity) of the batch whose paste the recovery holds, for its journal row
     hold = _WakeHold(lambda channel, text: _post_hold_notice(
         server_port, get_token_fn() if get_token_fn else "", channel, text))
     first_mention = True
@@ -816,6 +818,23 @@ def _queue_watcher(get_identity_fn, inject_fn, *, is_multi_instance: bool = Fals
             if ready_flag is not None and not ready_flag[0]:
                 time.sleep(1)
                 continue
+            # ad-ruq reopened (Max #11070): a paste left in the box without its Enter is looked at once per poll,
+            # before anything else, whether or not more wakes are queued; it never pastes, and sends at most one Enter.
+            if recovery is not None and recovery.pending():
+                try:
+                    outcome = recovery.step()
+                except Exception:  # never let the recovery stop the queue from being handled
+                    outcome = None
+                if outcome:
+                    if stranded is not None:
+                        try:
+                            journal_recovery(stranded[0], stranded[1], outcome, identity_id=stranded[2] or None)
+                        except OSError:
+                            pass
+                    stranded = None
+                    if not outcome.startswith('recovery-dropped'):
+                        time.sleep(1)  # an Enter went in: the next poll's hold check sees the screen it made
+                        continue
             if not pending:
                 queue_name, pending_file = get_identity_fn()
                 if (owns_queue_fn is not None or startup_fn is not None) \
@@ -995,6 +1014,8 @@ def _queue_watcher(get_identity_fn, inject_fn, *, is_multi_instance: bool = Fals
                         hold.release(pending_file)  # only now: a later HELD must keep the hold's age
                         finish_batch(pending_file, pending, disposition, attempts, reason=reason,
                                      identity_id=own_identity or None)
+                        stranded = ((pending_file, list(pending), own_identity)
+                                    if recovery is not None and recovery.pending() else None)
                         pending = []
                 else:
                     disposition = 'ignored'

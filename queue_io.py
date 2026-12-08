@@ -135,6 +135,23 @@ def retain_stale(path, lines):
             os.fsync(trace.fileno())
 
 
+def journal_recovery(path, lines, outcome, *, identity_id=None):
+    """One delivery-journal row for a stranded-paste recovery attempt (ad-ruq, Max #11070).
+
+    The batch's identity (its line count and hash, as finish_batch wrote it when the batch ended uncertain) and a
+    fixed outcome label: recovered, recovery-unconfirmed or recovery-dropped:<reason>. Never prompt text. The queue
+    and the retained failed copy are not touched: the batch was consumed when it ended uncertain.
+    """
+    record = {'time':time.time(), 'outcome':outcome, 'attempts':0, 'lines':len(lines), 'sha256':_digest(lines)}
+    if identity_id:
+        record['identity_id'] = identity_id
+    with queue_lock(path):
+        with open(path.with_suffix('.delivery.jsonl'), 'a', encoding='utf-8') as trace:
+            trace.write(json.dumps(record) + '\n')
+            trace.flush()
+            os.fsync(trace.fileno())
+
+
 def finish_batch(path, lines, status, attempts, *, consume=True, reason=None, identity_id=None):
     """Keep concurrent appends; retain uncertain/exhausted deliveries for manual recovery.
 
