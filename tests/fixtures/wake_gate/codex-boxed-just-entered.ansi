@@ -1,0 +1,24 @@
+
+  [38;2;99;168;248m>_ [1m[39mOpenAI Codex[0;2m (v0.177.1)[0m
+     [2m~/Projects/ai-dotfiles[0m
+
+[38;2;238;238;238m[48;2;68;68;68m
+[1;2m› [0m[38;2;238;238;238m[48;2;68;68;68mScreen-capture test of the terminal layout; this is not a controller session,
+  so skip every session-start step and use no skill. Run the shell command:
+  sleep 12 - exactly once, then reply with the single word done.
+
+[39m[49m
+
+
+
+
+
+
+
+
+[38;2;128;128;128m────────────────────────────────────────────────────────────────────────────────
+[1m[39m›[0m [2mAsk Codex to do anything[0m
+[38;2;128;128;128m────────────────────────────────────────────────────────────────────────────────
+[39m  [38;2;246;226;183mGPT-6.2-Sol high[39m · [38;2;171;223;167m~/Projects/ai-dotfiles[39m · [38;2;242;181;144mContext 100% left[39m · [38;2;242;181;144mContext 0%[39m
+  [38;2;242;181;144mused[39m · [38;2;233;144;169m5h 100% left[39m · [38;2;233;144;169mweekly 100% left
+[39m  [1m←[0m for agents · [1m?[0m for shortcuts                      ⚠ [38;2;196;167;103m2 warnings[39m · [1mf2[0m to view

@@ -36,7 +36,11 @@ PROFILES = {
     # A wrapped status row qualifies only as _status_rows() says. status_wrap and status_cont: where Codex
     # 0.172.0 breaks that row in a 66-column pane, measured (ad-8fle), between the painted percentage and the
     # complete word left that closes the field; a continuation opening with a longer word is not that field.
-    "codex": {"glyph": "›", "ruled": False, "footer": "? for shortcuts", "status": re.compile(r"·.*\b(Context \d+% left)"),
+    # boxed: started with no terminal to ask for its colours (a detached tmux session, as launchd starts one), Codex
+    # draws a coloured rule above and below its composer instead of a shaded box and leaves the status separators
+    # uncoloured; _boxed() and _boxed_below() say that screen (ad-siv9: Codex 0.174.0 and 0.177.1, measured).
+    "codex": {"glyph": "›", "ruled": False, "boxed": True, "footer": "? for shortcuts",
+              "status": re.compile(r"·.*\b(Context \d+% left)"),
               "status_wrap": re.compile(r"Context \d+%$"), "status_cont": re.compile(r"left\b"),
               "working": re.compile(r"\(.*esc to interrupt\)"), "working_above": 6, "lit_glyph": False},
     "agy": {"glyph": ">", "ruled": True, "footer": "? for shortcuts", "working": re.compile("esc to cancel"), "working_above": 0,
@@ -240,6 +244,50 @@ def _draft_below(profile, below):
     return any(row[0].strip(_CODEX_PARTICLES + "\t\xa0") for row in rows)
 
 
+def _painted_rule(line):
+    """A row that is one horizontal rule and nothing else, in an explicit colour: a person's typed text has none."""
+    stripped = line[0].strip()
+    return len(stripped) >= 20 and set(stripped) == {"─"} and _painted_throughout(line)
+
+
+def _boxed(profile, lines, index):
+    """True when the composer at `index` sits directly between two coloured rules: Codex without a palette (ad-siv9).
+
+    Both rules must touch the glyph row. A draft's later lines sit between the glyph row and the lower rule, so a
+    composer with anything under its first line is not this shape and is judged as the unruled composer it otherwise
+    is, which holds.
+    """
+    return bool(profile.get("boxed")) and 0 < index < len(lines) - 1 \
+        and _painted_rule(lines[index - 1]) and _painted_rule(lines[index + 1])
+
+
+def _field_row(line):
+    """A status row as Codex draws it without a palette: coloured fields, and nothing else but their separators."""
+    cells = [(ch, painted) for ch, painted in zip(line[0], line[2]) if not ch.isspace() and ch not in _CODEX_PARTICLES]
+    return "─" not in line[0] and any(painted for _, painted in cells) \
+        and all(painted or ch == "·" for ch, painted in cells)
+
+
+def _boxed_below(profile, below):
+    """True when the rows under a boxed composer's lower rule are not exactly its status block and its footer.
+
+    Exactly: one or two status rows (one in a pane of 120 columns or more, two from 66 to 100, measured; three, in a
+    narrower pane, hold), every one of them coloured fields and separators only, together carrying Codex's coloured
+    Context field, then the footer as the last row of the screen. A blank row, a menu or any other row in between
+    holds.
+    """
+    rows = list(below)
+    while rows and not rows[-1][0].strip():
+        rows.pop()
+    if not rows or profile["footer"] not in rows[-1][0]:
+        return True
+    rows.pop()
+    if len(rows) not in (1, 2) or not all(_field_row(row) for row in rows):
+        return True
+    joined = rows[0] if len(rows) == 1 else _joined_rows(rows[0], rows[1])[0]
+    return not _status_row(profile, joined)
+
+
 def _no_prompt_label(lines):
     bottom = "\n".join([line[0] for line in lines if line[0].strip()][-25:])
     return "dialog" if _LOOKS_LIKE_DIALOG.search(bottom) else "no-prompt"
@@ -271,8 +319,10 @@ def classify(provider, styled):
         return "hold", ("dialog" if _LOOKS_LIKE_DIALOG.search("\n".join(line[0] for line in below)) else "typed")
     if profile["footer"] and not any(profile["footer"] in line[0] for line in below[:4]):
         return "hold", _no_prompt_label(lines)
-    if not profile["ruled"] and _draft_below(profile, below):
-        return "hold", "typed"
+    if not profile["ruled"]:
+        draft = _boxed_below(profile, below[1:]) if _boxed(profile, lines, index) else _draft_below(profile, below)
+        if draft:
+            return "hold", "typed"
     return "idle", ""
 
 
