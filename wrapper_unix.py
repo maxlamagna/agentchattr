@@ -74,13 +74,43 @@ def _pane_target(session_name: str) -> str:
     return f"={session_name}:"
 
 
+def _session_state(session_name: str) -> str:
+    """'alive', 'gone', or 'unknown' when tmux could not be run to an answer.
+
+    Only tmux's own non-zero answer means the session is gone. A tmux that cannot be started (OSError) or that is
+    killed before it answers says nothing about the session: on 2026-12-11 a Homebrew upgrade replaced the binary,
+    has-session could not be started for a moment, and two wrappers died while their sessions lived (ad-siv9, Max
+    #11327).
+    """
+    try:
+        result = subprocess.run(
+            ["tmux", "has-session", "-t", _session_target(session_name)],
+            capture_output=True,
+        )
+    except OSError:
+        return "unknown"
+    if result.returncode == 0:
+        return "alive"
+    return "unknown" if result.returncode < 0 else "gone"
+
+
 def _session_exists(session_name: str) -> bool:
-    """Return True while the tmux session is still alive."""
-    result = subprocess.run(
-        ["tmux", "has-session", "-t", _session_target(session_name)],
-        capture_output=True,
-    )
-    return result.returncode == 0
+    """False only when tmux answered that the session is gone: an unknown state is not an ended session."""
+    return _session_state(session_name) != "gone"
+
+
+def _wait_session_gone(session_name: str, poll_s: float = 1.0) -> None:
+    """Block until tmux answers that the session is gone. Each change to or from an unknown state is said once."""
+    unknown = False
+    while True:
+        state = _session_state(session_name)
+        if state == "gone":
+            return
+        if (state == "unknown") != unknown:
+            unknown = not unknown
+            print("  tmux could not be run: session state unknown, still watching" if unknown
+                  else "  tmux answers again: the session is still alive", flush=True)
+        time.sleep(poll_s)
 
 
 def _check_tmux():
@@ -696,8 +726,7 @@ def run_agent(
                 # Keep the wrapper alive so the local proxy and heartbeats survive.
                 print(f"\n  Detached. {agent.capitalize()} still running in tmux.")
                 print(f"  Reattach: tmux attach -t {session_name}")
-                while _session_exists(session_name):
-                    time.sleep(1)
+                _wait_session_gone(session_name)
                 # CLI died while detached: close the gate before winding down
                 # so the watcher cannot read/clear a mention for a dead pane.
                 if ready_gate_cfg is not None and clear_ready:
