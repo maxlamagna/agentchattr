@@ -15,6 +15,7 @@ How it works:
 """
 
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -160,7 +161,11 @@ def _idle_view(target: str, provider: str) -> tuple[str, bytes | None]:
     if verdict != "idle":
         return reason, None
     view = plain_text(screen).encode()
-    return "", _without_codex_input_animation(view) if provider == "codex" else view
+    if provider == "codex":
+        return "", _without_codex_input_animation(view)
+    if provider == "claude":
+        return "", _without_claude_task_counters(view)
+    return "", view
 
 
 def settled_hold_check(target: str, provider: str):
@@ -444,6 +449,30 @@ class StrandedRecovery:
             return "recovered"
         print(f"  RECOVERY: one Enter sent to pane {pane}; the input box did not visibly clear")
         return "recovery-unconfirmed"
+
+
+# ad-ruq.1: the live counters on a Claude Code background-task row, as drawn by 2.1.339 at the end of the row
+# ("17s · ↓ 67.4k tokens", then "19s · ↓ 67.6k tokens"). Anchored to the row's end, hours/minutes/seconds then
+# an optional token count.
+_CLAUDE_TASK_COUNTER = re.compile(r"(?<![\w.])(?:\d+[hms] ?)+(?:· [↓↑] [\d.,]+[kKmM]? tokens)?$")
+
+
+def _without_claude_task_counters(output: bytes) -> bytes:
+    """Ignore the running time and token count on the background-task rows below Claude Code's prompt.
+
+    While a background subagent runs, Claude Code redraws its row below the prompt every second with a new time and
+    token count, so two screens a second apart never match and the settled check would hold every wake for as long as
+    any subagent runs (ad-ruq.1, measured on a real pane). Only rows BELOW the last prompt line are touched, and only
+    a counter at the end of a row: a change anywhere else, above the prompt or in the prompt itself, still reads as a
+    screen that moved. Whether the pane is idle at all is still classify()'s decision, made before this view is taken.
+    """
+    lines = output.decode("utf-8", errors="replace").splitlines()
+    prompt = next((i for i in range(len(lines) - 1, -1, -1) if lines[i].lstrip().startswith("❯")), None)
+    if prompt is None:
+        return output
+    for index in range(prompt + 1, len(lines)):
+        lines[index] = _CLAUDE_TASK_COUNTER.sub("#", lines[index].rstrip())
+    return "\n".join(lines).encode()
 
 
 def _without_codex_input_animation(output: bytes) -> bytes:

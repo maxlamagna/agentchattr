@@ -761,6 +761,58 @@ class SettledCheckTests(unittest.TestCase):
     def test_an_unreadable_screen_holds(self):
         self.assertEqual(self.check("claude", [None]), ["unreadable"])
 
+    # ad-ruq.1: two real frames of an idle Claude Code 2.1.339 pane, one second apart, while a background subagent ran.
+    # Only that subagent's row changed: "17s · ↓ 67.4k tokens" -> "19s · ↓ 67.6k tokens".
+    def test_real_frames_are_idle_and_differ_only_in_the_subagent_counter(self):
+        a, b = screen("claude-subagent-running-a"), screen("claude-subagent-running-b")
+        self.assertEqual(wake_gate.classify("claude", a), ("idle", ""))
+        self.assertEqual(wake_gate.classify("claude", b), ("idle", ""))
+        changed = [(x, y) for x, y in zip(wake_gate.plain_text(a).split("\n"), wake_gate.plain_text(b).split("\n"))
+                   if x != y]
+        self.assertEqual(len(changed), 1)
+        self.assertTrue(changed[0][0].rstrip().endswith("17s · ↓ 67.4k tokens"), changed)
+        self.assertTrue(changed[0][1].rstrip().endswith("19s · ↓ 67.6k tokens"), changed)
+
+    def test_a_running_subagents_counter_does_not_stop_it_settling(self):
+        a, b = screen("claude-subagent-running-a"), screen("claude-subagent-running-b")
+        self.assertEqual(self.check("claude", [a, b]), ["settling", ""])
+        self.assertEqual(self.check("claude", [a, b, a]), ["settling", "", ""])
+
+    def test_any_other_change_on_the_subagent_row_still_settles(self):
+        a, b = screen("claude-subagent-running-a"), screen("claude-subagent-running-b")
+        renamed = b.replace("ad-4fg F5 groundwork", "ad-4fg F5 groundwerk")
+        self.assertNotEqual(renamed, b)
+        self.assertEqual(self.check("claude", [a, renamed]), ["settling", "settling"])
+
+    def test_a_new_row_below_the_prompt_still_settles(self):
+        a = screen("claude-subagent-running-a")
+        grown = a + "\n  \x1b[38;5;246m◯ general-purpose\x1b[39m  second task   3s · ↓ 1.2k tokens"
+        self.assertEqual(self.check("claude", [a, grown]), ["settling", "settling"])
+
+    def test_a_ticking_counter_above_the_prompt_still_settles(self):
+        def above(text):
+            return re.sub("\n(\x1b\\[[0-9;]*m)*─", lambda m: "\n" + text + m.group(0), screen("claude-subagent-running-a"),
+                          count=1)
+        first, second = above("  output 17s · ↓ 67.4k tokens"), above("  output 19s · ↓ 67.6k tokens")
+        self.assertNotEqual(first, second)
+        self.assertEqual(self.check("claude", [first, second]), ["settling", "settling"])
+
+    def test_a_working_pane_with_a_subagent_row_still_holds_working(self):
+        a = screen("claude-subagent-running-a").replace("2 background tasks", "2 background tasks · esc to interrupt")
+        self.assertEqual(self.check("claude", [a, a]), ["working", "working"])
+
+    def test_the_counter_mask_is_claude_only(self):
+        a, b = screen("claude-subagent-running-a"), screen("claude-subagent-running-b")
+        with mock.patch.object(wrapper_unix, "classify", return_value=("idle", "")):
+            self.assertEqual(self.check("codex", [a, b]), ["settling", "settling"])
+            self.assertEqual(self.check("agy", [a, b]), ["settling", "settling"])
+            self.assertEqual(self.check("claude", [a, b]), ["settling", ""], "positive control under the same mock")
+
+    def test_the_counter_must_stand_alone_at_the_row_end(self):
+        a = screen("claude-subagent-running-a")
+        glued = [a + "\n  build v1.17s", a + "\n  build v1.19s"]
+        self.assertEqual(self.check("claude", glued), ["settling", "settling"])
+
 
 class StopWatcher(BaseException):
     pass
