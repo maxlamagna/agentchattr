@@ -6,6 +6,8 @@ This picks files through the page's file chooser, removes one, and sends two
 uniquely named test messages. Playwright's file chooser stands in for the
 device's own picker: whether Android offers photos, screenshots and documents
 is checked on the phone. Desktop paste and drop are driven by synthetic events.
+It also checks the composer layout: on a phone, the message box has the first
+row to itself and the controls share the second; on a desktop, one row.
 """
 import argparse
 import struct
@@ -41,15 +43,54 @@ def sent_message(page, marker):
     return page.locator('.message').filter(has=page.locator('.msg-text', has_text=marker))
 
 
+CONTROLS = ['#session-launch-btn', '#attach-btn', '#mic', '#send', '#schedule-btn']
+
+
+def composer_boxes(page):
+    return {sel: page.locator(sel).bounding_box() for sel in ['#input-row', '#input', *CONTROLS]}
+
+
+def bottom(box):
+    return box['y'] + box['height']
+
+
+def right(box):
+    return box['x'] + box['width']
+
+
+def controls_below_box_and_on_screen(page, boxes):
+    width, height = page.viewport_size['width'], page.viewport_size['height']
+    controls = [boxes[sel] for sel in CONTROLS]
+    assert all(c['y'] >= bottom(boxes['#input']) for c in controls), boxes
+    assert max(c['y'] for c in controls) - min(c['y'] for c in controls) < 1, boxes  # one line
+    assert all(c['x'] >= 0 and right(c) <= width and bottom(c) <= height for c in controls), boxes
+
+
 def phone_layout(page):
     expect(page.locator('#attach-btn')).to_be_visible()
     assert page.locator('#file-input').get_attribute('accept') is None  # every file type
-    width = page.viewport_size['width']
-    boxes = page.evaluate("""() => [...document.querySelectorAll('#input-row > *')]
-        .filter(el => el.offsetParent !== null)
-        .map(el => { const r = el.getBoundingClientRect(); return [el.id || el.className, r.left, r.right]; })""")
-    assert all(left >= 0 and right <= width for _, left, right in boxes), boxes
-    assert page.locator('#input').bounding_box()['width'] >= 100, boxes
+    boxes = composer_boxes(page)
+    row, box = boxes['#input-row'], boxes['#input']
+    # Row 1 is the message box alone, as wide as the composer.
+    assert abs(box['x'] - row['x']) < 1 and abs(box['width'] - row['width']) < 1, boxes
+    # Row 2 holds every control, with Send and its schedule clock at the right edge.
+    controls_below_box_and_on_screen(page, boxes)
+    assert abs(right(boxes['#schedule-btn']) - right(row)) < 1, boxes
+    # The box grows with its text, up to its 120 px cap, and the controls stay below it on screen.
+    page.locator('#input').fill('line\n' * 8)
+    grown = composer_boxes(page)
+    assert box['height'] + 20 < grown['#input']['height'] <= 121, grown
+    controls_below_box_and_on_screen(page, grown)
+    page.locator('#input').fill('')
+
+
+def desktop_layout(page):
+    boxes = composer_boxes(page)
+    # One row, unchanged: launcher, message box, attach, mic, Send, clock, left to right, bottoms level.
+    order = ['#session-launch-btn', '#input', '#attach-btn', '#mic', '#send', '#schedule-btn']
+    lefts = [boxes[sel]['x'] for sel in order]
+    assert lefts == sorted(lefts), boxes
+    assert all(abs(bottom(boxes[sel]) - bottom(boxes['#input'])) < 1 for sel in CONTROLS), boxes
 
 
 def pick_remove_pick_again_and_send(page):
@@ -124,8 +165,8 @@ def main():
     parser.add_argument('--screenshot', help='save the phone composer to this PNG path')
     args = parser.parse_args()
     checks = [(PHONE, phone_layout), (PHONE, pick_remove_pick_again_and_send),
-              (PHONE, removed_file_is_not_sent), (DESKTOP, pick_remove_pick_again_and_send),
-              (DESKTOP, desktop_paste_and_drop)]
+              (PHONE, removed_file_is_not_sent), (DESKTOP, desktop_layout),
+              (DESKTOP, pick_remove_pick_again_and_send), (DESKTOP, desktop_paste_and_drop)]
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(channel=args.channel)
         try:

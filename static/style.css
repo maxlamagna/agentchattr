@@ -4644,8 +4644,11 @@ button.reply-quote {
     .chat-bubble { min-width: 0; max-width: min(85%, calc(100vw - 65px)); padding: 8px 12px; }
     .bubble-header { padding-right: 34px; }
     footer { padding: 7px 8px max(8px,env(safe-area-inset-bottom)); }
-    #input-row { gap: 5px; }
-    #input { min-width: 0; padding-inline: 8px; }
+    /* Two-row composer: the message box takes the whole first row; the launcher,
+       attach, voice and send controls share the second, with Send on the right. */
+    #input-row { gap: 5px; flex-wrap: wrap; }
+    #input { min-width: 0; padding-inline: 8px; order: -1; flex-basis: 100%; }
+    #input-row .send-group { margin-left: auto; }
     #content-area #rules-panel, #content-area #jobs-panel {
         position: absolute; right: 0; top: 0; bottom: 0; height: 100%; width: min(90vw, 26rem);
         min-width: 0; max-width: 90vw; margin: 0; z-index: 30;
