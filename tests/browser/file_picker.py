@@ -6,8 +6,9 @@ This picks files through the page's file chooser, removes one, and sends two
 uniquely named test messages. Playwright's file chooser stands in for the
 device's own picker: whether Android offers photos, screenshots and documents
 is checked on the phone. Desktop paste and drop are driven by synthetic events.
-It also checks the composer layout: on a phone, the message box has the first
-row to itself and the controls share the second; on a desktop, one row.
+It also checks the composer layout: on a phone held upright, the message box
+has the first row to itself and the controls share the second; on a phone held
+sideways and on a desktop, one row.
 """
 import argparse
 import struct
@@ -29,7 +30,9 @@ PNG = png_bytes()
 IMAGE = {'name': 'screenshot.png', 'mimeType': 'image/png', 'buffer': PNG}
 DOCUMENT = {'name': 'notes.pdf', 'mimeType': 'application/pdf', 'buffer': b'%PDF-1.4\n%%EOF\n'}
 PHONE = {'viewport': {'width': 360, 'height': 780}, 'is_mobile': True, 'has_touch': True}
+SIDEWAYS = {'viewport': {'width': 740, 'height': 360}, 'is_mobile': True, 'has_touch': True}
 DESKTOP = {'viewport': {'width': 1280, 'height': 900}}
+LABELS = {id(PHONE): 'phone', id(SIDEWAYS): 'phone sideways', id(DESKTOP): 'desktop'}
 
 
 def pick(page, files):
@@ -84,9 +87,10 @@ def phone_layout(page):
     page.locator('#input').fill('')
 
 
-def desktop_layout(page):
+def one_row_layout(page):
     boxes = composer_boxes(page)
-    # One row, unchanged: launcher, message box, attach, mic, Send, clock, left to right, bottoms level.
+    # One row, as before ad-wy7u: launcher, message box, attach, mic, Send, clock, left to right,
+    # bottoms level. A desktop, and a phone held sideways, where height is short.
     order = ['#session-launch-btn', '#input', '#attach-btn', '#mic', '#send', '#schedule-btn']
     lefts = [boxes[sel]['x'] for sel in order]
     assert lefts == sorted(lefts), boxes
@@ -165,7 +169,7 @@ def main():
     parser.add_argument('--screenshot', help='save the phone composer to this PNG path')
     args = parser.parse_args()
     checks = [(PHONE, phone_layout), (PHONE, pick_remove_pick_again_and_send),
-              (PHONE, removed_file_is_not_sent), (DESKTOP, desktop_layout),
+              (PHONE, removed_file_is_not_sent), (SIDEWAYS, one_row_layout), (DESKTOP, one_row_layout),
               (DESKTOP, pick_remove_pick_again_and_send), (DESKTOP, desktop_paste_and_drop)]
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(channel=args.channel)
@@ -183,8 +187,7 @@ def main():
                     if args.screenshot and check is phone_layout:
                         page.screenshot(path=args.screenshot)
                     assert not errors, errors
-                    label = 'phone' if options is PHONE else 'desktop'
-                    print(f'PASS {check.__name__} ({label})', flush=True)
+                    print(f'PASS {check.__name__} ({LABELS[id(options)]})', flush=True)
                 finally:
                     context.close()
         finally:
