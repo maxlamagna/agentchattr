@@ -3348,7 +3348,7 @@ a.file-attachment:hover { border-color: var(--accent); }
     color: var(--text-dim);
 }
 
-#mic {
+#mic, #attach-btn {
     background: none;
     border: 1px solid var(--border);
     border-radius: var(--radius-lg);
@@ -3363,7 +3363,7 @@ a.file-attachment:hover { border-color: var(--accent); }
     transition: color 0.2s, border-color 0.2s, background 0.2s;
 }
 
-#mic:hover {
+#mic:hover, #attach-btn:hover {
     color: var(--text);
     border-color: var(--accent);
 }

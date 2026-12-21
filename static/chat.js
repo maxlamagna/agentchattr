@@ -241,6 +241,7 @@ function init() {
     setupInput();
     setupDragDrop();
     setupPaste();
+    setupFilePicker();
     setupScroll();
     setupSettingsKeys();
     setupKeyboardShortcuts();
@@ -2611,6 +2612,21 @@ function setupPaste() {
             e.preventDefault();
             await uploadFiles(files, isJobFocused);
         }
+    });
+}
+
+// The paperclip opens the device's own file picker (on a phone, where paste and
+// drag-and-drop are not available); chosen files take the same upload path.
+function setupFilePicker() {
+    const button = document.getElementById('attach-btn');
+    const picker = document.getElementById('file-input');
+    if (!button || !picker) return;
+    button.addEventListener('click', () => picker.click());
+    picker.addEventListener('change', async () => {
+        const files = Array.from(picker.files || []);
+        // Clear the choice so that picking the same file again still fires 'change'.
+        picker.value = '';
+        if (files.length) await uploadFiles(files, false);
     });
 }
 
