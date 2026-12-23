@@ -33,20 +33,20 @@ INITIALIZE = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "par
     "protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}})
 
 
-def raw(port, request, timeout=5):
-    """Everything the port answers to one raw request, b"" for a connection closed without an answer."""
-    with socket.create_connection(("127.0.0.1", port), timeout=timeout) as s:
+def raw(port, request, timeout=5, address="127.0.0.1", to_end=False):
+    """The answer to one raw request, b"" for a connection closed without one; to_end: until the port closes it."""
+    with socket.create_connection((address, port), timeout=timeout) as s:
+        got = b""
         try:
             s.sendall(request)
-            got = b""
-            while b"\r\n\r\n" not in got:
+            while to_end or b"\r\n\r\n" not in got:
                 part = s.recv(65536)
                 if not part:
                     break
                 got += part
             return got
-        except (ConnectionResetError, BrokenPipeError):
-            return b""
+        except (ConnectionResetError, BrokenPipeError):     # closed with our request unread
+            return got
 
 
 def http_request(port, method, path, body="", **headers):
@@ -106,6 +106,19 @@ class OwnerLookup(unittest.TestCase):
         for app in ("/Applications/OrbStack.app/Contents/Frameworks/x", "/Applications/Docker.app/Contents/MacOS/y"):
             with mock.patch.object(local_peer, "_path", return_value=app):
                 self.assertFalse(local_peer.is_own(peer, local), app)
+
+    def test_a_relay_whose_program_file_was_replaced_is_known_by_its_name(self):
+        """macOS gives no path for a running program whose file is gone; the agents' own programs are updated too."""
+        _, peer, local = self.pair()
+        for name, own in (("OrbStack Helper", False), ("com.docker.backend", False), ("agy", True)):
+            with mock.patch.object(local_peer, "_path", return_value=""), \
+                    mock.patch.object(local_peer, "_name", return_value=name):
+                self.assertIs(local_peer.is_own(peer, local), own, name)
+
+    def test_a_failed_lookup_is_a_refusal(self):
+        _, peer, local = self.pair()
+        with mock.patch.object(local_peer, "is_own", side_effect=OSError), self.assertLogs(local_peer.log, "WARNING"):
+            self.assertFalse(local_peer.allowed(peer, local))
 
     def test_ipv6_loopback(self):
         try:
@@ -211,7 +224,7 @@ class RealServer(unittest.TestCase):
         server = self.start(ForeignServer)
         for what, (port, request) in self.requests(server).items():
             with self.subTest(what):
-                answer = raw(port, request)
+                answer = raw(port, request, to_end=True)
                 self.assertTrue(answer.startswith(b"HTTP/1.1 403 "), answer[:200])
                 self.assertNotIn(server.session_token.encode(), answer)
         self.assertFalse((server.data_dir / "claude_queue.jsonl").exists())
@@ -226,6 +239,25 @@ class RealServer(unittest.TestCase):
             with self.subTest(what):
                 answer = raw(port, request)
                 self.assertTrue(answer.startswith(want.get(what, b"HTTP/1.1 200 ")), answer[:200])
+
+    def test_the_room_holds_both_addresses_of_its_localhost_bookmark(self):
+        """A browser tries ::1 first. Whoever listens there serves the page that then talks to the room as its user."""
+        server = self.start(harness.Server)
+        self.assertTrue(raw(server.port, http_request(server.port, "GET", "/"), address="::1").startswith(b"HTTP/1.1 200 "))
+        for address, family in (("127.0.0.1", socket.AF_INET), ("::1", socket.AF_INET6)):
+            with self.subTest(address), self.assertRaises(OSError):
+                socket.create_server((address, server.port), family=family).close()
+
+    def test_a_room_whose_bookmark_somebody_else_holds_does_not_start(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                socket.create_server(("::1", 0), family=socket.AF_INET6) as other:
+            env = harness.scrubbed_env(AGENTCHATTR_DATA_DIR=Path(tmp) / "data", AGENTCHATTR_PORT=other.getsockname()[1],
+                                       AGENTCHATTR_MCP_HTTP_PORT=harness.free_port(),
+                                       AGENTCHATTR_MCP_SSE_PORT=harness.free_port())
+            done = subprocess.run([harness.PYTHON, str(ROOT / "run.py")], env=env, cwd=tmp, capture_output=True,
+                                  text=True, timeout=20)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn("address already in use", done.stdout + done.stderr)
 
     def test_a_refusal_is_logged_without_a_token(self):
         server = self.start(ForeignServer)

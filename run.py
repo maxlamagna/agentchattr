@@ -175,7 +175,9 @@ def main():
     print(f"  Agents auto-trigger on @mention")
     print(f"\n  Session token: {session_token}\n")
 
-    uvicorn.run(app, host=host, port=port, log_level="info", http=local_peer.http_protocol(host))
+    # Both loopback addresses: a browser takes http://localhost:PORT to ::1 first, and there any account could answer.
+    uvicorn.run(app, host="localhost" if local_peer.enabled(host) else host, port=port, log_level="info",
+                http=local_peer.http_protocol(host))
 
 
 if __name__ == "__main__":

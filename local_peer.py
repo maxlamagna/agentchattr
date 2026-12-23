@@ -11,7 +11,7 @@ macOS shows a process the sockets of its own account's processes only (libproc, 
 
 What it does not separate: programs of this same account, which can read the room's files anyway.
 A container's connection is made on its behalf by the container engine, which runs as this account:
-those are refused by the engine's path (_RELAYS).
+those are refused by the engine's path, or its program name once an update has replaced the file.
 """
 
 import ctypes
@@ -25,6 +25,7 @@ log = logging.getLogger(__name__)
 
 SWITCH = "AGENTCHATTR_PEER_CHECK"   # "off" serves every account again, if a macOS update breaks the lookup
 _RELAYS = ("/OrbStack.app/", "/Docker.app/")
+_RELAY_NAMES = ("OrbStack", "com.docker")
 
 # <libproc.h> and <sys/proc_info.h>: constants, and offsets into struct socket_fdinfo.
 _PROC_UID_ONLY, _PROC_PIDLISTFDS, _PROC_PIDFDSOCKETINFO = 4, 1, 3
@@ -91,6 +92,17 @@ def _path(pid) -> str:
     return os.fsdecode(path.raw[:max(size, 0)])
 
 
+def _name(pid) -> str:
+    name = ctypes.create_string_buffer(256)
+    size = _lib().proc_name(pid, name, len(name))
+    return os.fsdecode(name.raw[:max(size, 0)])
+
+
+def _relays(pid) -> bool:
+    path = _path(pid)
+    return any(relay in path for relay in _RELAYS) or _name(pid).startswith(_RELAY_NAMES)
+
+
 def is_own(peer, local) -> bool:
     """Does a process of this account hold the calling end of the connection peer -> local?
 
@@ -100,7 +112,7 @@ def is_own(peer, local) -> bool:
     for pid in _pids():
         for info in _tcp_sockets(pid):
             if _end(info, _LPORT, _LADDR) == caller and _end(info, _FPORT, _FADDR) == here:
-                if not any(relay in _path(pid) for relay in _RELAYS):
+                if not _relays(pid):
                     return True
     return False
 
@@ -152,23 +164,8 @@ def http_protocol(host: str):
             else:
                 super().connection_made(transport)
 
-        def connection_lost(self, exc):
+        def connection_lost(self, exc):     # the only call that still comes after close()
             if not self.refused:
                 super().connection_lost(exc)
-
-        def data_received(self, data):
-            if not self.refused:
-                super().data_received(data)
-
-        def eof_received(self):
-            return None if self.refused else super().eof_received()
-
-        def pause_writing(self):
-            if not self.refused:
-                super().pause_writing()
-
-        def resume_writing(self):
-            if not self.refused:
-                super().resume_writing()
 
     return OwnAccountOnly
