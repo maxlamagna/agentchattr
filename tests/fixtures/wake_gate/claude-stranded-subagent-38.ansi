@@ -1,0 +1,27 @@
+[38;5;231m⏺ [39mNo skills needed.
+
+[38;5;114m⏺ [1m[39mAgent[0m(probe sleeper)
+  [38;5;248m⎿  [39mBackgrounded agent [38;5;248m(↓ to…[39m
+  [38;5;248m⎿  [1m1 [0m[38;5;248mskill available[39m
+
+[38;5;231m⏺ [39mOK
+
+[38;5;248m✻ Waiting for [1m1 [0m[38;5;248mbackground agent to[39m
+  [38;5;248mfinish[39m
+
+[38;5;244m──────────────────────────────────────
+[39m❯ use mcp to read #local-models -
+  you're mentioned, take appropriate
+  action and respond  A local-coder
+  job ended:
+  lnw-20261223T171100Z-10975176
+  rc=0. Read /Users/dev/.local/state
+  /wake-jobs/lnw-20261223T171100Z-10
+  975176/result.json and act on it.
+[38;5;244m──────────────────────────────────────
+[39m  [38;5;248mHaiku 5.5 medium · 5h 17% ↻22:30 …[39m
+  [38;5;220m⏵⏵ auto mode on[39m
+
+  [1m⏺ main[0m
+  [38;5;248m◯ general-purpose 30s · ↓ 33.8k tok…
+

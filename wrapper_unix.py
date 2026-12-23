@@ -23,7 +23,7 @@ import sys
 import time
 import uuid
 
-from wake_gate import HELD, classify, enter_hold_reason, plain_text, stranded_paste
+from wake_gate import HELD, box_width, classify, enter_hold_reason, plain_text, stranded_paste
 
 TMUX_COMMAND_TIMEOUT = 5.0
 IDLE_RECHECK_S = 0.15  # two captures this far apart must both read idle before any input
@@ -190,12 +190,17 @@ def _idle_view(target: str, provider: str) -> tuple[str, bytes | None]:
     verdict, reason = classify(provider, screen)
     if verdict != "idle":
         return reason, None
+    return "", _settled_view(provider, screen)
+
+
+def _settled_view(provider: str, screen: str) -> bytes:
+    """The screen's text as two looks compare it: without what moves on a pane that is standing still."""
     view = plain_text(screen).encode()
     if provider == "codex":
-        return "", _without_codex_input_animation(view)
+        return _without_codex_input_animation(view)
     if provider == "claude":
-        return "", _without_claude_task_counters(view)
-    return "", view
+        return _without_claude_task_counters(view)
+    return view
 
 
 def settled_hold_check(target: str, provider: str):
@@ -378,11 +383,16 @@ class StrandedRecovery:
     criterion 2); the batch is then consumed as `uncertain` and never pasted again. If the text did reach the input
     box, it stays there, every later wake is held as `typed`, and nothing in the wrapper looks at it again (Urbly,
     2026-12-07: 3 h 16 min). This keeps one in-memory record per stranded paste: the text and the composer's rows that
-    showed it. step(), called by the queue watcher once per poll, acts only when the box still shows exactly those rows,
-    the provider is idle, no dialog is on screen, the whole screen has stood unchanged for RECOVERY_QUIET_S, and two
-    captures RECOVERY_SETTLE_S apart agree. Then it sends one Enter and drops the record whatever follows: at most one
-    Enter per stranded paste, never a paste. A dialog, a box seen empty, or different rows drop the record without
-    acting. A restart forgets the record, which is today's behaviour. Nothing here is written to disk.
+    showed it. step(), called by the queue watcher once per poll, acts only when the box still shows exactly those rows
+    (or the same characters re-wrapped by a new pane width), the provider is idle, no dialog is on screen, the whole
+    screen but a running subagent's clock has stood unchanged for RECOVERY_QUIET_S, and two captures RECOVERY_SETTLE_S
+    apart agree. Then it sends one Enter and drops the record whatever follows: at most one Enter per stranded paste,
+    never a paste. A dialog, a box seen empty, or other content drop the record without acting. A restart forgets the
+    record, which is today's behaviour. Nothing here is written to disk.
+
+    Not recovered, on purpose (Max #11086): a paste the post-paste look did not see within its time limit. Nothing then
+    proves that text seen later is the wrapper's own, so no record is kept and a person must act; ai-dotfiles'
+    tools/phone-chat/README.md says how that shows and what to do.
     """
 
     def __init__(self, tmux_session: str, provider: str):
@@ -406,14 +416,26 @@ class StrandedRecovery:
                 # draw), unreadable or without a prompt cannot tell this paste from one a person makes in the next
                 # second, so it is left to a person, as today (Max #11086); so are a dialog and foreign text.
                 return result
-            self.record = {"text": text, "rows": rows, "view": None, "since": None}
+            self.record = {"text": text, "rows": rows, "width": box_width(self.provider, screen), "view": None, "since": None}
         elif result is not HELD:  # True or False: the box was empty and idle when this delivery began
             self.record = None
         return result
 
-    def _view(self, screen: str) -> bytes:
-        view = plain_text(screen).encode()
-        return _without_codex_input_animation(view) if self.provider == "codex" else view
+    def _same_paste(self, rows: tuple, width: int | None) -> bool:
+        """The recorded rows, or the same characters on other rows because the pane's width changed (Max #11632).
+
+        At an unchanged width other rows are a person's line break, and other characters are another paste: a
+        placeholder with another number included. An accepted re-wrap is the new reference, and it changed the screen, so
+        the quiet period starts again. A line break typed between the last look that showed the whole box and the first
+        one at the new width is not told apart: about a second, or as long as a low pane cuts the box off. The box then
+        still holds the wake's own words and nothing else.
+        """
+        record = self.record
+        if rows != record["rows"] and (width == record["width"]
+                                       or "".join("".join(rows).split()) != "".join("".join(record["rows"]).split())):
+            return False
+        record["rows"], record["width"] = rows, width
+        return True
 
     def _drop(self, reason: str) -> str:
         self.record = None
@@ -442,12 +464,12 @@ class StrandedRecovery:
             return None
         now = time.monotonic()
         state, why, rows = stranded_paste(self.provider, screen, record["text"])
-        view = self._view(screen)
+        view = _settled_view(self.provider, screen)
         if view != record["view"]:
             record["view"], record["since"] = view, now
         if state == "drop":
             return self._drop(why)
-        if rows is not None and rows != record["rows"]:
+        if rows is not None and not self._same_paste(rows, box_width(self.provider, screen)):
             return self._drop("changed")
         if state != "pending" or now - record["since"] < RECOVERY_QUIET_S:
             return None
@@ -458,7 +480,7 @@ class StrandedRecovery:
         state2, why2, rows2 = stranded_paste(self.provider, second, record["text"])
         if state2 == "drop":
             return self._drop(why2)
-        if state2 != "pending" or rows2 != record["rows"] or self._view(second) != view:
+        if state2 != "pending" or rows2 != record["rows"] or _settled_view(self.provider, second) != view:
             record["view"] = None  # not settled: the quiet period starts again
             return None
         if _pane_mode_count(pane) != 0:
@@ -485,8 +507,9 @@ class StrandedRecovery:
 # ("17s · ↓ 67.4k tokens", then "19s · ↓ 67.6k tokens"). Anchored to the row's end, hours/minutes/seconds then
 # an optional token count. A pane too narrow for the row (a phone's width stays after the phone has left) cuts it with
 # an ellipsis at any point of the counter ("4m 39s · ↓ 131.2k t…", "4m 3…"): that is the same counter (ad-ej8f).
+# The blanks before it belong to it: a wide pane keeps the counter's right edge in place, so they give way as it grows.
 _CLAUDE_TASK_COUNTER = re.compile(
-    r"(?<![\w.])(?:\d+[hms] ?)+"
+    r"[ \xa0]*(?<![\w.])(?:\d+[hms] ?)+"
     r"(?:· [↓↑] [\d.,]+[kKmM]? tokens"
     r"|(?:\d+|·(?: [↓↑](?: [\d.,]+[kKmM]?(?: t(?:o(?:k(?:en?)?)?)?)?)?)?)?…)?$")
 

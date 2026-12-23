@@ -349,6 +349,20 @@ def _composer_rows(profile, lines, index):
     return tuple(row.translate(blank).rstrip() for row in rows)
 
 
+def box_width(provider, styled):
+    """How wide the pane was when the provider drew its input box: the length of the rule above a ruled one, else None.
+
+    Claude Code draws that rule across the whole pane (2.1.357, 87 real screens of 32 to 131 columns), so one capture
+    gives the box and its width together, where asking tmux as well could straddle a resize.
+    """
+    profile = PROFILES.get(provider)
+    if profile is None or not profile["ruled"]:
+        return None
+    lines = _parse(styled)
+    index = _composer(profile, lines)
+    return None if index is None else len(lines[index - 1][0].rstrip())
+
+
 _PASTE_TOKEN = re.compile(r"\[Pasted[^\[\]]*\]", re.IGNORECASE)
 
 
@@ -366,13 +380,39 @@ def _is_the_paste(profile, rows, text):
     return bool(wanted) and "".join(shown.split()) == wanted
 
 
+_QUESTION_HINT = re.compile(r"clear your message to answer", re.IGNORECASE)
+_QUESTION_HINT_ROWS = 3  # the most rows that hint takes, down to 28 columns (measured to 38, narrower computed)
+
+
+def _question_above(lines, index):
+    """True: a question waits above a box that holds unsent text. None: the pane is too low to tell. Else False.
+
+    Claude Code then keeps the box, where a question over an empty one replaces it, and the question's last row says
+    "Send or clear your message to answer" (2.1.357, measured at 131 to 38 columns for a subagent's and its own
+    permission question and a multiple choice). Only the last few rows above the box's rule are read, joined because a
+    narrow pane wraps them: the words further up are the transcript's. With fewer rows than the hint can take in view,
+    a question may stand above the pane's top edge.
+    """
+    rows = [line[0].strip() for line in lines[:index - 1] if line[0].strip()][-_QUESTION_HINT_ROWS:]
+    if _QUESTION_HINT.search(" ".join(rows)):
+        return True
+    return None if len(rows) < _QUESTION_HINT_ROWS else False
+
+
+# Claude Code's list of agents under the box (2.1.357, measured): ❯ marks a row there while the list has the keys, and
+# main's own mark is hollow while a subagent's view is open. The paste stays in the box in both, but an Enter would open
+# the selected agent, or go to the subagent.
+_AT_THE_AGENTS = re.compile(r"\s*(?:❯|◯ main\b)")
+
+
 def stranded_paste(provider, styled, text):
     """What one screen says about a wake pasted without its Enter (ad-ruq, Max #11070): (state, reason, rows).
 
     state 'pending': the composer shows that paste, the provider is not working and no dialog is on screen; rows
     are the composer's plain rows, which the caller compares with those it recorded (nothing typed since).
-    state 'wait': nothing can be decided from this screen (unreadable, no prompt, working); rows as above when the
-    composer is found and shows the paste, else None.
+    state 'wait': nothing can be decided from this screen (unreadable, no prompt, working, too low a pane to show a
+    question above the composer, or a person at the list of agents under it); rows as above when the composer is found
+    and shows the paste, else None.
     state 'drop': this paste can no longer be recovered safely: a dialog, the composer empty (submitted or cleared),
     or something in it that is not the paste. Pure, like classify(); built from the same parts, not a new detector.
     """
@@ -390,7 +430,8 @@ def stranded_paste(provider, styled, text):
         label = _no_prompt_label(lines)
         return ("drop", label, None) if label == "dialog" else ("wait", label, None)
     below = lines[index + 1:]
-    if _LOOKS_LIKE_DIALOG.search("\n".join(line[0] for line in below)):
+    question = _question_above(lines, index)
+    if _LOOKS_LIKE_DIALOG.search("\n".join(line[0] for line in below)) or question:
         return "drop", "dialog", None
     if not _is_the_paste(profile, rows, text):
         if len(rows) == 1 and not _typed(profile, lines[index]):
@@ -398,6 +439,10 @@ def stranded_paste(provider, styled, text):
         return "drop", "not-the-paste", None
     if _working(profile, lines, index):
         return "wait", "working", rows
+    if question is None:
+        return "wait", "cut-off", rows
+    if any(_AT_THE_AGENTS.match(line[0]) for line in below):
+        return "wait", "agent-list", rows
     return "pending", "", rows
 
 
