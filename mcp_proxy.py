@@ -33,6 +33,8 @@ from socketserver import ThreadingMixIn
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
 
+import local_peer
+
 log = logging.getLogger(__name__)
 
 # MCP tools and which parameter carries the agent identity
@@ -53,6 +55,12 @@ class _ThreadingHTTPServer(ThreadingMixIn, HTTPServer):
     """HTTPServer that handles each request in a new thread.
     Required for SSE: GET holds the stream open while POSTs arrive concurrently."""
     daemon_threads = True
+
+    def verify_request(self, request, client_address):
+        # The handler adds this agent's token to whatever it forwards, so the caller
+        # must be a program of this account (local_peer.py).
+        host = self.server_address[0]
+        return not local_peer.enabled(host) or local_peer.allowed(client_address, request.getsockname())
 
     def handle_error(self, request, client_address):
         exc = sys.exc_info()[1]

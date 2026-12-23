@@ -56,6 +56,17 @@ def main():
 
     config = load_config(ROOT)
 
+    # --- Security: loopback is shared by every account on a Mac (local_peer.py) ---
+    import local_peer
+    host = config.get("server", {}).get("host", "127.0.0.1")
+    if local_peer.enabled(host):
+        try:
+            local_peer.self_test()
+        except Exception as exc:
+            print(f"\n  Not started: this Mac cannot tell which account a local connection comes from ({exc}).")
+            print(f"  {local_peer.SWITCH}=off starts the room anyway, open to every account on this Mac.\n")
+            sys.exit(1)
+
     # --- Security: generate a random session token (in-memory only) ---
     session_token = secrets.token_hex(32)
 
@@ -104,8 +115,8 @@ def main():
     async def index():
         # Read index.html fresh each request so changes take effect without restart.
         # Inject the session token into the HTML so the browser client can use it.
-        # This is safe: same-origin policy prevents cross-origin pages from reading
-        # the response body, so only the user's own browser tab gets the token.
+        # Same-origin policy keeps it from other web pages, and local_peer keeps it
+        # from other accounts' programs, which no browser policy binds.
         html = (static_dir / "index.html").read_text("utf-8")
         injected = html.replace(
             "</head>",
@@ -129,7 +140,6 @@ def main():
 
     # Run web server
     import uvicorn
-    host = config.get("server", {}).get("host", "127.0.0.1")
     port = config.get("server", {}).get("port", 8300)
 
     # --- Security: warn if binding to a non-localhost address ---
@@ -165,7 +175,7 @@ def main():
     print(f"  Agents auto-trigger on @mention")
     print(f"\n  Session token: {session_token}\n")
 
-    uvicorn.run(app, host=host, port=port, log_level="info")
+    uvicorn.run(app, host=host, port=port, log_level="info", http=local_peer.http_protocol(host))
 
 
 if __name__ == "__main__":

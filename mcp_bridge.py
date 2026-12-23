@@ -1129,12 +1129,24 @@ mcp_sse = _create_server(8201)   # SSE for Gemini
 # (store is set by run.py before starting)
 
 
+def _serve(server: FastMCP, web_app):
+    """What FastMCP.run does, plus the account check on every connection (local_peer.py)."""
+    import anyio
+    import uvicorn
+    import local_peer
+    settings = server.settings
+    config = uvicorn.Config(web_app, host=settings.host, port=settings.port,
+                            log_level=settings.log_level.lower(),
+                            http=local_peer.http_protocol(settings.host))
+    anyio.run(uvicorn.Server(config).serve)
+
+
 def run_http_server():
     """Block — run streamable-http MCP in a background thread."""
-    mcp_http.run(transport="streamable-http")
+    _serve(mcp_http, mcp_http.streamable_http_app())
 
 
 def run_sse_server():
     """Block — run SSE MCP in a background thread."""
-    mcp_sse.run(transport="sse")
+    _serve(mcp_sse, mcp_sse.sse_app())
 
