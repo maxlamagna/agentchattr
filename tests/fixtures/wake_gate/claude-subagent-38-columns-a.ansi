@@ -1,0 +1,27 @@
+
+[38;5;248m[48;5;236m❯ [38;5;231mStart one background subagent with [39m
+  [38;5;231mthe Agent tool: run_in_background [39m
+  [38;5;231mtrue, description 'probe sleeper'. [39m
+  [38;5;231mIt runs the Bash command 'sleep 50'[39m
+  [38;5;231msix times, one call after the [39m
+  [38;5;231mother, then answers done. After [39m
+  [38;5;231mstarting it, answer OK and end your[39m
+  [38;5;231mturn.[39m
+
+[38;5;114m[49m⏺ [1m[39mAgent[0m(probe sleeper)
+  [38;5;248m⎿  [39mBackgrounded agent [38;5;248m(↓ to…[39m
+
+[38;5;231m⏺ [39mOK
+
+[38;5;248m✻ Waiting for [1m1 [0m[38;5;248mbackground agent to[39m
+  [38;5;248mfinish[39m
+
+[38;5;244m──────────────────────────────────────
+[39m❯ 
+[38;5;244m──────────────────────────────────────
+[39m  [38;5;248mHaiku · 5h 40% ↻17:30 · wk 22% ↻T…[39m
+  [38;5;220m⏵⏵ auto mode on [38;5;248m· ← 3 agents · ↓ …[39m
+
+  [1m⏺ main[0m
+  [38;5;248m◯ general-purpose 32s · ↓ 33.8k tok…
+

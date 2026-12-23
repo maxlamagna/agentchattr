@@ -813,6 +813,45 @@ class SettledCheckTests(unittest.TestCase):
         glued = [a + "\n  build v1.17s", a + "\n  build v1.19s"]
         self.assertEqual(self.check("claude", glued), ["settling", "settling"])
 
+    # ad-ej8f: real frames of an idle Claude Code 2.1.357 with a running subagent, in panes too narrow for its row.
+    def test_a_counter_cut_by_a_narrow_pane_does_not_stop_it_settling(self):
+        for columns, cut in ((38, "s · ↓ 33.8k tok…"), (32, "s · ↓ 33.…")):
+            with self.subTest(columns=columns):
+                a, b = (screen(f"claude-subagent-{columns}-columns-{x}") for x in "ab")
+                rows = [(x, y) for x, y in zip(wake_gate.plain_text(a).split("\n"), wake_gate.plain_text(b).split("\n"))
+                        if x != y]
+                self.assertEqual(len(rows), 1, rows)
+                self.assertTrue(all(row.rstrip().endswith(cut) for row in rows[0]), rows)
+                self.assertEqual(self.check("claude", [a, b, a]), ["settling", "", ""])
+
+    def cut_rows(self, *rows):
+        a = screen("claude-subagent-38-columns-a")
+        found = re.findall(r"\d+s · ↓ 33\.8k tok…", a)
+        self.assertEqual(len(found), 1, "the counter is one run of text in the capture")
+        return self.check("claude", [a.replace(found[0], row) for row in rows])
+
+    def test_a_counter_may_be_cut_at_any_point(self):
+        first, second = "1h 4m 39s · ↓ 131.2k tokens", "1h 4m 40s · ↓ 131.9k tokens"
+        self.assertEqual(self.cut_rows(first, second), ["settling", ""], "the whole row")
+        for end in range(len("1h 4m 3"), len(first)):
+            pair = [text[:end].rstrip() + "…" for text in (first, second)]
+            with self.subTest(pair=pair):
+                self.assertEqual(self.cut_rows(*pair), ["settling", ""])
+
+    def test_other_cut_text_that_changes_still_settles(self):
+        for pair in (("building par…", "building pas…"), ("step 3…", "step 4…"), ("4m 39s · ↓ 131.2k files…", "4m 40s · ↓ 131.2k files…"),
+                     ("4m 39s · done…", "4m 40s · done…"), ("v1.4m…", "v1.5m…"), ("4m 39s … x", "4m 40s … x"), ("4m 39s · ↓ 131.2k", "4m 40s · ↓ 131.9k")):
+            with self.subTest(pair=pair):
+                self.assertEqual(self.cut_rows(*pair), ["settling", "settling"])
+
+    def test_a_cut_counter_above_the_prompt_still_settles(self):
+        def above(text):
+            return re.sub("\n(\x1b\\[[0-9;]*m)*─", lambda m: "\n" + text + m.group(0), screen("claude-subagent-38-columns-a"),
+                          count=1)
+        first, second = above("  output 17s · ↓ 67.4k t…"), above("  output 19s · ↓ 67.6k t…")
+        self.assertNotEqual(first, second)
+        self.assertEqual(self.check("claude", [first, second]), ["settling", "settling"])
+
 
 class StopWatcher(BaseException):
     pass

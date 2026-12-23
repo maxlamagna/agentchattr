@@ -483,8 +483,12 @@ class StrandedRecovery:
 
 # ad-ruq.1: the live counters on a Claude Code background-task row, as drawn by 2.1.339 at the end of the row
 # ("17s · ↓ 67.4k tokens", then "19s · ↓ 67.6k tokens"). Anchored to the row's end, hours/minutes/seconds then
-# an optional token count.
-_CLAUDE_TASK_COUNTER = re.compile(r"(?<![\w.])(?:\d+[hms] ?)+(?:· [↓↑] [\d.,]+[kKmM]? tokens)?$")
+# an optional token count. A pane too narrow for the row (a phone's width stays after the phone has left) cuts it with
+# an ellipsis at any point of the counter ("4m 39s · ↓ 131.2k t…", "4m 3…"): that is the same counter (ad-ej8f).
+_CLAUDE_TASK_COUNTER = re.compile(
+    r"(?<![\w.])(?:\d+[hms] ?)+"
+    r"(?:· [↓↑] [\d.,]+[kKmM]? tokens"
+    r"|(?:\d+|·(?: [↓↑](?: [\d.,]+[kKmM]?(?: t(?:o(?:k(?:en?)?)?)?)?)?)?)?…)?$")
 
 
 def _without_claude_task_counters(output: bytes) -> bytes:
